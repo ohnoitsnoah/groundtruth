@@ -36,6 +36,8 @@ struct SimDone {
 /// Seconds of history the scope keeps.
 const SCOPE_WINDOW: f64 = 5.0;
 
+const VIEWS: [(View, &str); 3] = [(View::Board, "Board"), (View::Split, "Split"), (View::Schematic, "Schematic")];
+
 /// One scope point, decimated from the transient traces.
 struct Sample {
     t: f64,
@@ -428,69 +430,104 @@ impl App {
 
     // ---- Panels --------------------------------------------------------------
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("ground truth").font(FontId::monospace(13.0)).color(theme::HI));
-            ui.add_space(18.0);
-
-            if menu_item(ui, "new", "Ctrl+N").clicked() {
-                self.pending = Some(Cmd::New);
-            }
-            if menu_item(ui, "open", "Ctrl+O").clicked() {
-                self.pending = Some(Cmd::Open);
-            }
-            if menu_item(ui, "save", "Ctrl+S").clicked() {
-                self.save(ui.ctx(), false);
-            }
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-            ui.menu_button(RichText::new("examples").font(FontId::monospace(12.0)), |ui| {
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            let item = |ui: &mut egui::Ui, text: &str, keys: &str, enabled: bool| ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(keys)).clicked();
+            ui.menu_button("File", |ui| {
+                if item(ui, "New", "Ctrl+N", true) {
+                    self.pending = Some(Cmd::New);
+                }
+                if item(ui, "Open…", "Ctrl+O", true) {
+                    self.pending = Some(Cmd::Open);
+                }
+                ui.separator();
+                if item(ui, "Save", "Ctrl+S", true) {
+                    self.save(ui.ctx(), false);
+                }
+                if item(ui, "Save As…", "", true) {
+                    self.save(ui.ctx(), true);
+                }
+                ui.separator();
+                if item(ui, "Exit", "", true) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if item(ui, "Undo", "Ctrl+Z", !self.undo.is_empty()) {
+                    self.pending = Some(Cmd::Undo);
+                }
+                if item(ui, "Redo", "Ctrl+Shift+Z", !self.redo.is_empty()) {
+                    self.pending = Some(Cmd::Redo);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                for (v, name) in VIEWS {
+                    ui.radio_value(&mut self.view, v, name);
+                }
+                ui.separator();
+                ui.checkbox(&mut self.show_readouts, "Readouts");
+                ui.checkbox(&mut self.show_fix, "Fix ghosts");
+            });
+            ui.menu_button("Examples", |ui| {
                 for ex in circuit::examples() {
                     let r = ui.button(&ex.name).on_hover_text(&ex.description);
                     if r.clicked() {
                         self.pending = Some(Cmd::Load(ex));
-                        ui.close();
                     }
                 }
             });
-            ui.add_space(10.0);
-            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(RichText::new("undo").font(FontId::monospace(12.0))).frame(false)).on_hover_text("Ctrl+Z").clicked() {
+        });
+    }
+
+    fn tool_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            if tool_button(ui, "New", "New circuit (Ctrl+N)").clicked() {
+                self.pending = Some(Cmd::New);
+            }
+            if tool_button(ui, "Open", "Open a circuit (Ctrl+O)").clicked() {
+                self.pending = Some(Cmd::Open);
+            }
+            if tool_button(ui, "Save", "Save (Ctrl+S)").clicked() {
+                self.save(ui.ctx(), false);
+            }
+            ui.separator();
+            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
                 self.pending = Some(Cmd::Undo);
             }
-            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(RichText::new("redo").font(FontId::monospace(12.0))).frame(false)).on_hover_text("Ctrl+Shift+Z").clicked() {
+            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo")).on_hover_text("Ctrl+Shift+Z").clicked() {
                 self.pending = Some(Cmd::Redo);
             }
-            ui.add_space(18.0);
-            // The current view is shown inverted.
-            for (v, name) in [(View::Board, "board"), (View::Split, "split"), (View::Schematic, "schematic")] {
-                let on = self.view == v;
-                let text = RichText::new(name).font(FontId::monospace(12.0)).color(if on { theme::BG } else { theme::DIM });
-                let b = egui::Button::new(text).fill(if on { theme::HI } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
-                if ui.add(b).clicked() {
+            ui.separator();
+            for (v, name) in VIEWS {
+                if ui.add(egui::Button::selectable(self.view == v, name)).clicked() {
                     self.view = v;
                 }
             }
+        });
+    }
 
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let dirty = if self.circuit != self.saved { " (modified)" } else { "" };
+            ui.label(RichText::new(format!("{}{dirty}", self.circuit.name)).size(12.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match &self.ngspice_version {
-                    Some(v) => status(ui, "sim", v, theme::DIM),
-                    None => status(ui, "sim", "ngspice missing", theme::ALERT),
+                    Some(v) => status(ui, "Simulator:", v, theme::TEXT),
+                    None => status(ui, "Simulator:", "ngspice missing", theme::ALERT),
                 }
-                ui.add_space(10.0);
+                ui.separator();
                 if self.ai_online() {
-                    status(ui, "ai", &self.config.gemini_model, theme::DIM);
+                    status(ui, "Lab partner:", &self.config.gemini_model, theme::TEXT);
                 } else {
-                    status(ui, "ai", "no GEMINI_API_KEY", theme::ALERT);
+                    status(ui, "Lab partner:", "no GEMINI_API_KEY", theme::ALERT);
                 }
-                ui.add_space(18.0);
-                let dirty = if self.circuit != self.saved { " *" } else { "" };
-                ui.label(RichText::new(format!("{}{dirty}", self.circuit.name.to_lowercase())).font(FontId::monospace(12.0)).color(theme::TEXT));
             });
         });
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "PARTS");
-        ui.label(RichText::new("drag onto the board, or click").color(theme::DIM).size(11.0));
+        theme::section(ui, "Parts");
+        ui.label(RichText::new("Drag onto the board, or click").color(theme::DIM).size(11.5));
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, kind) in Kind::ALL.iter().enumerate() {
@@ -499,13 +536,13 @@ impl App {
                 resp.dnd_set_drag_payload(*kind);
                 let hot = resp.hovered() || resp.dragged();
                 if hot {
-                    ui.painter().rect_filled(rect, 0, theme::HI);
+                    ui.painter().rect_filled(rect, 0, theme::SEL);
                 }
-                let (key_color, name_color) = if hot { (theme::BG, theme::BG) } else { (theme::LOW, theme::TEXT) };
+                let (key_color, name_color) = if hot { (Color32::WHITE, Color32::WHITE) } else { (theme::LOW, theme::TEXT) };
                 let key = if i < 9 { (i + 1).to_string() } else { " ".into() };
-                let font = FontId::monospace(12.0);
+                let font = FontId::proportional(13.0);
                 ui.painter().text(rect.left_center() + vec2(4.0, 0.0), egui::Align2::LEFT_CENTER, key, font.clone(), key_color);
-                ui.painter().text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, kind.name().to_lowercase(), font, name_color);
+                ui.painter().text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, kind.name(), font, name_color);
                 if resp.dragged() {
                     if let Some(m) = ui.ctx().pointer_interact_pos() {
                         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd_ghost")));
@@ -529,14 +566,14 @@ impl App {
             _ => self.circuit_props(ui),
         }
 
-        theme::section(ui, "SHORTCUTS");
+        theme::section(ui, "Shortcuts");
         for (k, what) in [
-            ("drag hole", "draw a wire"),
-            ("R", "flip / reverse part"),
-            ("Del", "delete part"),
-            ("Space", "press button / flip switch"),
-            ("1–9", "quick-add part"),
-            ("Ctrl+Z", "undo"),
+            ("Drag hole", "Draw a wire"),
+            ("R", "Flip / reverse part"),
+            ("Del", "Delete part"),
+            ("Space", "Press button / flip switch"),
+            ("1–9", "Quick-add part"),
+            ("Ctrl+Z", "Undo"),
         ] {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{k:>9}")).font(FontId::monospace(11.0)).color(theme::TEXT));
@@ -546,11 +583,11 @@ impl App {
     }
 
     fn circuit_props(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "CIRCUIT");
+        theme::section(ui, "Circuit");
         ui.add(egui::TextEdit::singleline(&mut self.circuit.name).desired_width(f32::INFINITY));
-        ui.add(egui::TextEdit::multiline(&mut self.circuit.description).hint_text("notes…").desired_rows(2).desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::multiline(&mut self.circuit.description).hint_text("Notes…").desired_rows(2).desired_width(f32::INFINITY));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("rows").color(theme::DIM));
+            ui.label(RichText::new("Rows").color(theme::DIM));
             for rows in [30u8, 45, 60] {
                 let fits = self.circuit.parts.iter().all(|p| p.legs.iter().all(|h| h.row <= rows));
                 if ui.add_enabled(fits, egui::RadioButton::new(self.circuit.rows == rows, rows.to_string())).clicked() {
@@ -558,16 +595,16 @@ impl App {
                 }
             }
         });
-        ui.label(RichText::new("click a part to edit it").color(theme::DIM).size(12.0));
+        ui.label(RichText::new("Click a part to edit it.").color(theme::DIM).size(12.0));
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, id: &str) {
         let sim = self.out.sim.clone();
         let held = self.held.clone();
         let Some(part) = self.circuit.part_mut(id) else { return };
-        theme::section(ui, "INSPECTOR");
+        theme::section(ui, "Properties");
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&part.id).font(FontId::monospace(16.0)).color(theme::HI).strong());
+            ui.label(RichText::new(&part.id).font(FontId::proportional(16.0)).color(theme::HI).strong());
             ui.label(RichText::new(part.kind.name()).size(14.0));
         });
         ui.label(RichText::new(part.kind.blurb()).color(theme::DIM).size(12.0));
@@ -587,7 +624,7 @@ impl App {
                 self.value_text = (key, fmt_si(v, unit));
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("value").color(theme::DIM));
+                ui.label(RichText::new("Value").color(theme::DIM));
                 let r = ui.add(egui::TextEdit::singleline(&mut self.value_text.1).desired_width(90.0).font(FontId::monospace(13.0)));
                 if r.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) && r.has_focus() {
                     // Only commit real edits: re-parsing the rounded display would change the value.
@@ -598,7 +635,7 @@ impl App {
                     }
                     self.value_text.1 = fmt_si(part.value.unwrap_or(v), unit);
                 }
-                egui::ComboBox::from_id_salt("presets").selected_text("common").width(80.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("presets").selected_text("Common").width(80.0).show_ui(ui, |ui| {
                     for pv in presets {
                         if ui.selectable_label(part.value == Some(*pv), fmt_si(*pv, unit)).clicked() {
                             part.value = Some(*pv);
@@ -612,7 +649,7 @@ impl App {
             Kind::Led | Kind::Wire => {
                 let colors: &[&str] = if part.kind == Kind::Led { &LED_COLORS } else { &WIRE_COLORS };
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("color").color(theme::DIM));
+                    ui.label(RichText::new("Color").color(theme::DIM));
                     for c in colors {
                         let swatch = if part.kind == Kind::Led { board::led_colors(Some(c)).1 } else { board::wire_color(Some(c)) };
                         let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
@@ -627,25 +664,25 @@ impl App {
                 });
             }
             Kind::Button => {
-                ui.checkbox(&mut part.pressed, "latched");
+                ui.checkbox(&mut part.pressed, "Latched");
                 let down = held.as_deref() == Some(part.id.as_str());
-                ui.label(RichText::new(if down { "held (space)" } else { "hold space to press it" }).color(if down { theme::HI } else { theme::DIM }).size(12.0));
+                ui.label(RichText::new(if down { "Held (Space)" } else { "Hold Space to press it." }).color(if down { theme::HI } else { theme::DIM }).size(12.0));
             }
             Kind::Switch => {
-                ui.checkbox(&mut part.pressed, "on");
-                ui.label(RichText::new("tap space to flip it").color(theme::DIM).size(12.0));
+                ui.checkbox(&mut part.pressed, "On");
+                ui.label(RichText::new("Tap Space to flip it.").color(theme::DIM).size(12.0));
             }
             Kind::Ldr => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("light").color(theme::DIM));
+                    ui.label(RichText::new("Light").color(theme::DIM));
                     ui.add(egui::Slider::new(&mut part.light, 0.0..=1.0).show_value(false));
                     ui.label(RichText::new(format!("{:.0}%", part.light * 100.0)).monospace());
                 });
-                ui.label(RichText::new(format!("model resistance {}", fmt_si(part.ldr_ohms(), "Ω"))).color(theme::DIM).size(12.0));
+                ui.label(RichText::new(format!("Model resistance {}", fmt_si(part.ldr_ohms(), "Ω"))).color(theme::DIM).size(12.0));
             }
             Kind::Pot => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("wiper").color(theme::DIM));
+                    ui.label(RichText::new("Wiper").color(theme::DIM));
                     ui.add(egui::Slider::new(&mut part.wiper, 0.0..=1.0).show_value(false));
                     ui.label(RichText::new(format!("{:.0}%", part.wiper * 100.0)).monospace());
                 });
@@ -657,9 +694,9 @@ impl App {
         let dim = |t: &str| RichText::new(t).color(theme::DIM).size(12.0);
         let reading = |t: String| RichText::new(t).monospace().color(theme::ACCENT);
         egui::Grid::new("legs").num_columns(3).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-            ui.label(RichText::new("LEG").font(FontId::monospace(10.0)).color(theme::DIM));
-            ui.label(RichText::new("HOLE").font(FontId::monospace(10.0)).color(theme::DIM));
-            ui.label(RichText::new("NGSPICE").font(FontId::monospace(10.0)).color(theme::DIM));
+            ui.label(RichText::new("Leg").font(FontId::proportional(11.0)).strong().color(theme::DIM));
+            ui.label(RichText::new("Hole").font(FontId::proportional(11.0)).strong().color(theme::DIM));
+            ui.label(RichText::new("ngspice").font(FontId::proportional(11.0)).strong().color(theme::DIM));
             ui.end_row();
             for (leg, h) in part.legs.iter().enumerate() {
                 ui.label(dim(part.kind.leg_names()[leg]));
@@ -686,10 +723,10 @@ impl App {
         ui.add_space(8.0);
         let mut delete = false;
         ui.horizontal(|ui| {
-            if ui.button("flip (r)").on_hover_text("Reverse the legs, e.g. to turn an LED around").clicked() {
+            if ui.button("Flip (R)").on_hover_text("Reverse the legs, e.g. to turn an LED around").clicked() {
                 part.legs.reverse();
             }
-            delete = ui.button(RichText::new("delete").color(theme::ALERT)).clicked();
+            delete = ui.button(RichText::new("Delete").color(theme::ALERT)).clicked();
         });
         if delete {
             self.circuit.remove(id);
@@ -699,7 +736,7 @@ impl App {
 
     fn checks_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            theme::section(ui, "CHECKS");
+            theme::section(ui, "Checks");
             match (&self.out.error, &self.out.checks) {
                 _ if self.circuit.parts.is_empty() => theme::badge_outline(ui, "EMPTY BOARD", theme::DIM),
                 (Some(_), _) => theme::badge_outline(ui, "NOT SIMULATED", theme::HI),
@@ -711,19 +748,19 @@ impl App {
                 let count = |sev| c.findings.iter().filter(|f| f.severity == sev).count();
                 let (faults, warns) = (count(Severity::Fault), count(Severity::Warning));
                 if faults > 0 {
-                    ui.label(RichText::new(format!("{faults} fault{}", if faults == 1 { "" } else { "s" })).font(FontId::monospace(11.0)).color(theme::ALERT));
+                    ui.label(RichText::new(format!("{faults} fault{}", if faults == 1 { "" } else { "s" })).size(12.0).color(theme::ALERT));
                 }
                 if warns > 0 {
-                    ui.label(RichText::new(format!("{warns} warning{}", if warns == 1 { "" } else { "s" })).font(FontId::monospace(11.0)).color(theme::HI));
+                    ui.label(RichText::new(format!("{warns} warning{}", if warns == 1 { "" } else { "s" })).size(12.0).color(theme::HI));
                 }
             }
             // Shares the panel with the scope over time, so skip the caption there.
             if !sim::is_dynamic(&self.circuit) {
-                ui.label(RichText::new("from ngspice + rule checks").font(FontId::monospace(10.5)).color(theme::DIM));
+                ui.label(RichText::new("from ngspice + rule checks").size(11.5).color(theme::DIM));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.show_readouts, "readouts");
-                ui.checkbox(&mut self.show_fix, "fix ghosts");
+                ui.checkbox(&mut self.show_readouts, "Readouts");
+                ui.checkbox(&mut self.show_fix, "Fix ghosts");
             });
         });
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -757,7 +794,7 @@ impl App {
                                 match f.severity {
                                     Severity::Fault => theme::badge(ui, tag, color),
                                     Severity::Warning => theme::badge_outline(ui, tag.trim_end(), color),
-                                    _ => ui.label(RichText::new(tag).font(FontId::monospace(11.0)).color(color)),
+                                    _ => ui.label(RichText::new(tag).size(11.5).color(color)),
                                 };
                                 let r = ui.add(egui::Label::new(RichText::new(&f.headline).size(13.5)).sense(Sense::click()));
                                 if r.clicked() {
@@ -765,7 +802,7 @@ impl App {
                                 }
                                 r.on_hover_text(&f.detail);
                                 if let Some(fix) = &f.fix {
-                                    if ui.small_button(RichText::new("apply fix").color(theme::ACCENT)).clicked() {
+                                    if ui.small_button(RichText::new("Apply fix").color(theme::ACCENT)).clicked() {
                                         apply = Some(fix.clone());
                                     }
                                 }
@@ -790,7 +827,7 @@ impl App {
                 }
             }
             if let Some(nl) = &self.out.netlist {
-                egui::CollapsingHeader::new(RichText::new("SPICE NETLIST").font(FontId::monospace(11.0)).color(theme::DIM)).show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new("SPICE netlist").size(12.0).color(theme::DIM)).show(ui, |ui| {
                     code_block(ui, nl.spice.trim());
                     for n in &nl.notes {
                         ui.colored_label(theme::HI, n);
@@ -798,7 +835,7 @@ impl App {
                 });
             }
             if let Some(s) = &self.out.sim {
-                egui::CollapsingHeader::new(RichText::new("NGSPICE LOG").font(FontId::monospace(11.0)).color(theme::DIM)).show(ui, |ui| code_block(ui, s.log.trim()));
+                egui::CollapsingHeader::new(RichText::new("ngspice log").size(12.0).color(theme::DIM)).show(ui, |ui| code_block(ui, s.log.trim()));
             }
         });
     }
@@ -807,7 +844,7 @@ impl App {
     fn scope_panel(&mut self, ui: &mut egui::Ui) {
         let selected = self.editor.selected.as_deref().and_then(|id| self.circuit.part(id)).filter(|p| p.kind != Kind::Wire).cloned();
         ui.horizontal(|ui| {
-            theme::section(ui, "SCOPE");
+            theme::section(ui, "Scope");
             ui.label(RichText::new(format!("t = {:.2} s", self.tran.t)).font(FontId::monospace(12.5)).color(theme::ACCENT))
                 .on_hover_text("Simulated time. Circuits with capacitors run as a live ngspice transient simulation.");
             if tool_button(ui, if self.tran_paused { "▶ Run" } else { "Pause" }, "Freeze time; edits still re-solve").clicked() {
@@ -825,7 +862,7 @@ impl App {
                 Some(p) => format!("{} · last {SCOPE_WINDOW:.0} s", p.id),
                 None => format!("capacitors · select a part to probe it · last {SCOPE_WINDOW:.0} s"),
             };
-            ui.add(egui::Label::new(RichText::new(what).font(FontId::monospace(10.5)).color(theme::DIM)).truncate());
+            ui.add(egui::Label::new(RichText::new(what).size(11.5).color(theme::DIM)).truncate());
         });
         let colors = [theme::ACCENT, theme::HI, theme::ACCENT];
         let mut volts: Vec<(String, Color32, Vec<(f64, f64)>)> = Vec::new();
@@ -866,15 +903,15 @@ impl App {
     fn lab_partner(&mut self, ui: &mut egui::Ui) -> Vec<String> {
         let mut hovered_parts = Vec::new();
         ui.horizontal(|ui| {
-            theme::section(ui, "LAB PARTNER");
-            ui.label(RichText::new("Gemini").font(FontId::monospace(10.5)).color(theme::DIM));
+            theme::section(ui, "Lab partner");
+            ui.label(RichText::new("Gemini").size(11.5).color(theme::DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut models: Vec<String> = GEMINI_MODELS.iter().map(|m| m.to_string()).collect();
                 if !models.contains(&self.config.gemini_model) {
                     models.insert(0, self.config.gemini_model.clone());
                 }
                 ui.add_enabled_ui(self.ai_rx.is_none(), |ui| {
-                    egui::ComboBox::from_id_salt("gemini_model").selected_text(RichText::new(&self.config.gemini_model).font(FontId::monospace(11.0))).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("gemini_model").selected_text(RichText::new(&self.config.gemini_model).size(12.0)).show_ui(ui, |ui| {
                         for m in models {
                             ui.selectable_value(&mut self.config.gemini_model, m.clone(), m);
                         }
@@ -887,13 +924,13 @@ impl App {
         let mut ask = None;
         ui.horizontal_wrapped(|ui| {
             for (label, q) in [
-                ("review", "Review my circuit. What's wrong, what's risky, and what could be better?"),
-                ("why isn't it working?", "Why isn't my circuit doing what I expect? Walk me through it."),
-                ("explain", "Explain how this circuit works, step by step, following the current."),
-                ("ideas", "Suggest a few experiments or next circuits I could build from here."),
-                ("build one for me", "Propose a small working circuit I could build next, using the parts in the bin, and fill in `circuit` so it loads onto the board."),
+                ("Review", "Review my circuit. What's wrong, what's risky, and what could be better?"),
+                ("Why isn't it working?", "Why isn't my circuit doing what I expect? Walk me through it."),
+                ("Explain", "Explain how this circuit works, step by step, following the current."),
+                ("Ideas", "Suggest a few experiments or next circuits I could build from here."),
+                ("Build one for me", "Propose a small working circuit I could build next, using the parts in the bin, and fill in `circuit` so it loads onto the board."),
             ] {
-                if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).size(12.5))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
                     ask = Some(q.to_string());
                 }
             }
@@ -907,9 +944,9 @@ impl App {
         egui::ScrollArea::vertical().max_height(log_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             if self.chat.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new("ask anything about your circuit: why an led is dark, what resistor to use, how a transistor switch works, or what to build next.").color(theme::DIM));
+                ui.label(RichText::new("Ask anything about your circuit: why an LED is dark, what resistor to use, how a transistor switch works, or what to build next.").color(theme::DIM));
                 ui.add_space(4.0);
-                ui.label(RichText::new("gemini sees the board, the nets and the simulated numbers. it can still be wrong, so check its claims against the readouts.").color(theme::DIM).size(11.5));
+                ui.label(RichText::new("Gemini sees the board, the nets and the simulated numbers. It can still be wrong, so check its claims against the readouts.").color(theme::DIM).size(11.5));
             }
             for entry in &self.chat {
                 ui.add_space(6.0);
@@ -921,7 +958,7 @@ impl App {
                         ui.colored_label(theme::ALERT, e);
                     }
                     Entry::Reply(r) => {
-                        ui.label(RichText::new("GEMINI · AI, not simulated").font(FontId::monospace(10.0)).color(theme::DIM));
+                        ui.label(RichText::new("Gemini · AI, not simulated").size(11.0).color(theme::DIM));
                         ui.label(&r.message);
                         for issue in &r.issues {
                             if issue_card(ui, issue, &mut self.editor.selected) {
@@ -930,20 +967,20 @@ impl App {
                         }
                         for idea in &r.ideas {
                             ui.add_space(2.0);
-                            ui.label(RichText::new(format!("+ {}", idea.title.to_lowercase())).color(theme::ACCENT));
+                            ui.label(RichText::new(format!("+ {}", idea.title)).color(theme::ACCENT));
                             ui.label(RichText::new(&idea.description).color(theme::TEXT));
                         }
                         if let Some(c) = &r.circuit {
                             theme::card(theme::BG, theme::EDGE).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new("PROPOSED CIRCUIT").font(FontId::monospace(10.5)).color(theme::HI));
+                                ui.label(RichText::new("Proposed circuit").size(12.0).strong().color(theme::HI));
                                 ui.label(RichText::new(&c.name).strong());
                                 if !c.description.is_empty() {
                                     ui.label(RichText::new(&c.description).size(12.5));
                                 }
                                 let ids: Vec<&str> = c.parts.iter().map(|p| p.id.as_str()).collect();
-                                ui.label(RichText::new(ids.join(", ")).font(FontId::monospace(10.5)).color(theme::DIM));
-                                if ui.add_enabled(!busy, egui::Button::new(RichText::new("load onto board").color(theme::ACCENT))).on_hover_text("Replaces the board (Ctrl+Z undoes it). ngspice simulates it like any other circuit.").clicked() {
+                                ui.label(RichText::new(ids.join(", ")).size(11.5).color(theme::DIM));
+                                if ui.add_enabled(!busy, egui::Button::new(RichText::new("Load onto board").color(theme::ACCENT))).on_hover_text("Replaces the board (Ctrl+Z undoes it). ngspice simulates it like any other circuit.").clicked() {
                                     load_proposal = Some(c.clone());
                                 }
                             });
@@ -964,14 +1001,14 @@ impl App {
         ui.horizontal(|ui| {
             let r = ui.add_sized(
                 vec2(ui.available_width() - 60.0, 54.0),
-                egui::TextEdit::multiline(&mut self.input).hint_text("ask your lab partner…").desired_rows(2),
+                egui::TextEdit::multiline(&mut self.input).hint_text("Ask your lab partner…").desired_rows(2),
             );
             let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             if enter {
                 // The multiline edit already inserted the newline.
                 self.input = self.input.trim_end_matches('\n').to_string();
             }
-            let send = ui.add_enabled(!busy && !self.input.trim().is_empty(), egui::Button::new("send").min_size(vec2(52.0, 54.0))).clicked();
+            let send = ui.add_enabled(!busy && !self.input.trim().is_empty(), egui::Button::new("Send").min_size(vec2(52.0, 54.0))).clicked();
             if (enter || send) && !busy {
                 ask = Some(std::mem::take(&mut self.input));
             }
@@ -1010,10 +1047,12 @@ impl eframe::App for App {
         let before = self.circuit.clone();
         self.edit_shortcuts(&ctx);
 
-        let bar = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(14, 8));
-        egui::Panel::top("top").frame(bar).exact_size(46.0).show(ui, |ui| self.top_bar(ui));
+        let bar = |y| egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(6, y)).stroke(Stroke::new(1.0, theme::EDGE));
+        egui::Panel::top("menu").frame(bar(2)).show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("tools").frame(bar(4)).exact_size(34.0).show(ui, |ui| self.tool_bar(ui));
+        egui::Panel::bottom("status").frame(bar(3)).exact_size(24.0).show(ui, |ui| self.status_bar(ui));
 
-        let side = egui::Frame::new().fill(theme::PANEL).inner_margin(14).stroke(Stroke::new(1.0, theme::EDGE));
+        let side = egui::Frame::new().fill(theme::PANEL).inner_margin(10).stroke(Stroke::new(1.0, theme::EDGE));
         egui::Panel::left("bin").frame(side).exact_size(270.0).resizable(false).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.left_panel(ui));
         });
@@ -1075,10 +1114,10 @@ impl eframe::App for App {
             } else {
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("notice")));
                 let screen = ctx.content_rect();
-                let galley = painter.layout_no_wrap(text.clone(), FontId::monospace(12.0), theme::BG);
+                let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(13.0), Color32::WHITE);
                 let r = egui::Rect::from_center_size(egui::pos2(screen.center().x, screen.top() + 66.0), galley.size() + vec2(16.0, 8.0));
-                painter.rect_filled(r, 0, theme::HI);
-                painter.galley(r.min + vec2(8.0, 4.0), galley, theme::BG);
+                painter.rect_filled(r, 2, theme::SEL);
+                painter.galley(r.min + vec2(8.0, 4.0), galley, Color32::WHITE);
                 ctx.request_repaint();
             }
         }
@@ -1122,15 +1161,15 @@ fn issue_card(ui: &mut egui::Ui, issue: &Issue, selected: &mut Option<String>) -
     let r = theme::card(theme::BG, theme::EDGE).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(issue.severity.to_lowercase()).font(FontId::monospace(11.0)).color(color));
+            ui.label(RichText::new(issue.severity.to_uppercase()).size(11.5).strong().color(color));
             ui.label(RichText::new(&issue.title).color(theme::HI));
         });
         ui.label(RichText::new(&issue.explanation));
         if !issue.suggestion.is_empty() {
-            ui.label(RichText::new(format!("fix: {}", issue.suggestion)).color(theme::ACCENT));
+            ui.label(RichText::new(format!("Fix: {}", issue.suggestion)).color(theme::ACCENT));
         }
         if !issue.parts.is_empty() {
-            ui.label(RichText::new(format!("parts: {}  ·  click to select", issue.parts.join(", "))).font(FontId::monospace(10.5)).color(theme::DIM));
+            ui.label(RichText::new(format!("Parts: {}  ·  click to select", issue.parts.join(", "))).size(11.5).color(theme::DIM));
         }
     });
     let resp = r.response.interact(Sense::click());
@@ -1181,19 +1220,14 @@ fn strip(ui: &mut egui::Ui, height: f32, unit: &str, t_end: f64, series: &[(Stri
 }
 
 fn tool_button(ui: &mut egui::Ui, text: &str, hint: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).font(FontId::monospace(12.0)))).on_hover_text(hint)
+    ui.button(text).on_hover_text(hint)
 }
 
-/// A text-only top-bar command.
-fn menu_item(ui: &mut egui::Ui, text: &str, hint: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).font(FontId::monospace(12.0))).frame(false)).on_hover_text(hint)
-}
-
-/// "key value" in the top bar's right corner; laid out right to left.
+/// "Key: value" in the status bar; laid out right to left.
 fn status(ui: &mut egui::Ui, key: &str, value: &str, color: Color32) {
     ui.spacing_mut().item_spacing.x = 6.0;
-    ui.label(RichText::new(value).font(FontId::monospace(11.0)).color(color));
-    ui.label(RichText::new(key).font(FontId::monospace(11.0)).color(theme::LOW));
+    ui.label(RichText::new(value).size(12.0).color(color));
+    ui.label(RichText::new(key).size(12.0).color(theme::DIM));
 }
 
 /// True on the initial press of `key` with no modifiers, ignoring key-repeat.
