@@ -543,11 +543,9 @@ impl App {
                 let font = FontId::proportional(13.0);
                 ui.painter().text(rect.left_center() + vec2(4.0, 0.0), egui::Align2::LEFT_CENTER, key, font.clone(), key_color);
                 ui.painter().text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, kind.name(), font, name_color);
-                if resp.dragged() {
-                    if let Some(m) = ui.ctx().pointer_interact_pos() {
-                        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd_ghost")));
-                        board::icon(&painter, egui::Rect::from_center_size(m, egui::Vec2::splat(40.0)), *kind);
-                    }
+                if resp.dragged() && let Some(m) = ui.ctx().pointer_interact_pos() {
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd_ghost")));
+                    board::icon(&painter, egui::Rect::from_center_size(m, egui::Vec2::splat(40.0)), *kind);
                 }
                 if resp.clicked() {
                     match self.circuit.add_anywhere(*kind) {
@@ -628,10 +626,8 @@ impl App {
                 let r = ui.add(egui::TextEdit::singleline(&mut self.value_text.1).desired_width(90.0).font(FontId::monospace(13.0)));
                 if r.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) && r.has_focus() {
                     // Only commit real edits: re-parsing the rounded display would change the value.
-                    if self.value_text.1.trim() != fmt_si(v, unit) {
-                        if let Some(x) = parse_si(&self.value_text.1).filter(|x| x.is_finite() && *x > 0.0) {
-                            part.value = Some(x);
-                        }
+                    if self.value_text.1.trim() != fmt_si(v, unit) && let Some(x) = parse_si(&self.value_text.1).filter(|x| x.is_finite() && *x > 0.0) {
+                        part.value = Some(x);
                     }
                     self.value_text.1 = fmt_si(part.value.unwrap_or(v), unit);
                 }
@@ -764,11 +760,9 @@ impl App {
             });
         });
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(e) = &self.out.error {
-                if !self.circuit.parts.is_empty() {
-                    let first = e.lines().next().unwrap_or("").to_string();
-                    ui.label(RichText::new(first).color(theme::HI));
-                }
+            if let Some(e) = &self.out.error && !self.circuit.parts.is_empty() {
+                let first = e.lines().next().unwrap_or("").to_string();
+                ui.label(RichText::new(first).color(theme::HI));
             }
             let mut apply = None;
             if let Some(checks) = &self.out.checks {
@@ -801,10 +795,8 @@ impl App {
                                     self.editor.selected = Some(f.part.clone());
                                 }
                                 r.on_hover_text(&f.detail);
-                                if let Some(fix) = &f.fix {
-                                    if ui.small_button(RichText::new("Apply fix").color(theme::ACCENT)).clicked() {
-                                        apply = Some(fix.clone());
-                                    }
+                                if let Some(fix) = &f.fix && ui.small_button(RichText::new("Apply fix").color(theme::ACCENT)).clicked() {
+                                    apply = Some(fix.clone());
                                 }
                             });
                             if f.severity != Severity::Ok {
@@ -813,17 +805,15 @@ impl App {
                         });
                 }
             }
-            if let Some(fix) = apply {
-                if let Some(p) = self.circuit.part(&fix.part) {
-                    let mut legs = p.legs.clone();
-                    for (leg, to) in fix.moves {
-                        if let Some(l) = legs.get_mut(leg) {
-                            *l = to;
-                        }
+            if let Some(fix) = apply && let Some(p) = self.circuit.part(&fix.part) {
+                let mut legs = p.legs.clone();
+                for (leg, to) in fix.moves {
+                    if let Some(l) = legs.get_mut(leg) {
+                        *l = to;
                     }
-                    if self.circuit.fits(&legs, Some(&fix.part)) {
-                        self.circuit.part_mut(&fix.part).unwrap().legs = legs;
-                    }
+                }
+                if self.circuit.fits(&legs, Some(&fix.part)) {
+                    self.circuit.part_mut(&fix.part).unwrap().legs = legs;
                 }
             }
             if let Some(nl) = &self.out.netlist {
@@ -865,7 +855,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(what).size(11.5).color(theme::DIM)).truncate());
         });
         let colors = [theme::ACCENT, theme::HI, theme::ACCENT];
-        let mut volts: Vec<(String, Color32, Vec<(f64, f64)>)> = Vec::new();
+        let mut volts: Vec<Trace> = Vec::new();
         let mut amps = Vec::new();
         match &selected {
             Some(p) => {
@@ -1127,15 +1117,11 @@ impl eframe::App for App {
             self.edit_base = Some(before);
         }
         let settled = !self.editor.dragging() && !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused();
-        if settled {
-            if let Some(base) = self.edit_base.take() {
-                if base != self.circuit {
-                    self.undo.push(base);
-                    self.redo.clear();
-                    if self.undo.len() > 200 {
-                        self.undo.remove(0);
-                    }
-                }
+        if settled && let Some(base) = self.edit_base.take() && base != self.circuit {
+            self.undo.push(base);
+            self.redo.clear();
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
             }
         }
 
@@ -1180,7 +1166,10 @@ fn issue_card(ui: &mut egui::Ui, issue: &Issue, selected: &mut Option<String>) -
 }
 
 /// A strip chart of `series` (label, color, (time, value) points) over the last [`SCOPE_WINDOW`] seconds up to `t_end`.
-fn strip(ui: &mut egui::Ui, height: f32, unit: &str, t_end: f64, series: &[(String, Color32, Vec<(f64, f64)>)]) {
+/// One scope trace: label, colour and (time, value) points.
+type Trace = (String, Color32, Vec<(f64, f64)>);
+
+fn strip(ui: &mut egui::Ui, height: f32, unit: &str, t_end: f64, series: &[Trace]) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(40.0)), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_stroke(rect, 0, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
