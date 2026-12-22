@@ -48,7 +48,7 @@ struct Sample {
 
 enum Entry {
     User(String),
-    Reply(Reply),
+    Reply(Box<Reply>),
     Error(String),
 }
 
@@ -327,7 +327,7 @@ impl App {
         let mut history = Vec::new();
         for pair in self.chat.windows(2) {
             if let [Entry::User(q), Entry::Reply(r)] = pair {
-                history.push(Turn { user: q.clone(), model: r.message.clone() });
+                history.push(Turn::new(q, r));
             }
         }
         let history: Vec<Turn> = history.into_iter().rev().take(6).rev().collect();
@@ -339,7 +339,10 @@ impl App {
         self.ai_rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let reply = provider.ask(&history, &context, &question).map(|r| Reply { from, ..r });
+            let reply = provider.ask(&history, &context, &question).map(|r| {
+                let ungrounded = assistant::grounding::check_reply(&r, &context);
+                Reply { from, ungrounded, ..r }
+            });
             let _ = tx.send(reply.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
@@ -349,7 +352,7 @@ impl App {
         let Some(rx) = &self.ai_rx else { return };
         if let Ok(res) = rx.try_recv() {
             self.chat.push(match res {
-                Ok(r) => Entry::Reply(r),
+                Ok(r) => Entry::Reply(Box::new(r)),
                 Err(e) => Entry::Error(e),
             });
             self.ai_rx = None;
@@ -965,6 +968,10 @@ impl App {
                     Entry::Reply(r) => {
                         ui.label(RichText::new(format!("{} · AI, not simulated", r.from)).size(11.0).color(theme::DIM));
                         ui.label(&r.message);
+                        if !r.ungrounded.is_empty() {
+                            ui.label(RichText::new(format!("Not from the simulator: {}. Check the readouts.", r.ungrounded.join(", "))).size(11.5).color(theme::ALERT))
+                                .on_hover_text("The lab partner stated these numbers, but ngspice didn't produce them. They may be guesses or typical ratings.");
+                        }
                         for issue in &r.issues {
                             if issue_card(ui, issue, &mut self.editor.selected) {
                                 hovered_parts = issue.parts.clone();

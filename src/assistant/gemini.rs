@@ -66,7 +66,7 @@ mod tests {
         let contents = body["contents"].as_array().unwrap();
         assert_eq!(contents.len(), 3);
         assert_eq!(contents[1]["role"], "model");
-        assert_eq!(contents[2]["parts"][0]["text"], "CIRCUIT: x\n\n---\nwhy?");
+        assert_eq!(contents[2]["parts"][0]["text"], "<board>\nCIRCUIT: x\n</board>\n\nwhy?");
         assert_eq!(body["generationConfig"]["responseSchema"]["required"][0], "message");
     }
 

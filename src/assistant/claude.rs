@@ -3,7 +3,7 @@
 use super::prompt::{SYSTEM, strict_schema, user_turn};
 use super::{Provider, Reply, Turn, parse_reply};
 use anthropic::types::beta::messages::{
-    BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig, BetaStopReason, MessageCreateParams,
+    BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig, BetaStopReason, MessageCreateParams,
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -29,6 +29,8 @@ impl Claude {
         MessageCreateParams::new(self.model.clone(), messages, 16000)
             .system(SYSTEM)
             .output_config(BetaOutputConfig::new().format(BetaJsonOutputFormat::new(strict_schema())).effort(BetaEffortLevel::Medium))
+            // Cache the stable prefix (system prompt, earlier turns) so follow-ups cost less.
+            .cache_control(BetaCacheControl::ephemeral())
             .add_beta("server-side-fallback-2026-07-01")
             .fallbacks(BetaFallbacksParam::Default)
     }
