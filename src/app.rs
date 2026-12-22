@@ -320,7 +320,7 @@ impl App {
             return;
         }
         let Some(provider) = self.lab.provider() else {
-            self.chat.push(Entry::Error(format!("Add a {} API key in Lab partner settings to start.", self.lab.kind().name())));
+            self.chat.push(Entry::Error(self.lab.setup_hint()));
             self.lab.open = true;
             return;
         };
@@ -334,11 +334,13 @@ impl App {
         let context = assistant::context(&self.live(), &self.out);
         self.chat.push(Entry::User(question.clone()));
 
+        let from = self.lab.kind().name().to_string();
         let (tx, rx) = channel();
         self.ai_rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(provider.ask(&history, &context, &question).map_err(|e| format!("{e:#}")));
+            let reply = provider.ask(&history, &context, &question).map(|r| Reply { from, ..r });
+            let _ = tx.send(reply.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
     }
@@ -911,10 +913,7 @@ impl App {
                     self.lab.open = true;
                 }
                 let mut model = self.lab.model();
-                let mut models: Vec<String> = self.lab.kind().models().iter().map(|m| m.to_string()).collect();
-                if !models.contains(&model) {
-                    models.insert(0, model.clone());
-                }
+                let models = self.lab.model_choices();
                 ui.add_enabled_ui(self.ai_rx.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("ai_model").selected_text(RichText::new(&model).size(12.0)).show_ui(ui, |ui| {
                         for m in models {
@@ -952,7 +951,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Ask anything about your circuit: why an LED is dark, what resistor to use, how a transistor switch works, or what to build next.").color(theme::DIM));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Gemini sees the board, the nets and the simulated numbers. It can still be wrong, so check its claims against the readouts.").color(theme::DIM).size(11.5));
+                ui.label(RichText::new(format!("{} sees the board, the nets and the simulated numbers. It can still be wrong, so check its claims against the readouts.", self.lab.kind().name())).color(theme::DIM).size(11.5));
             }
             for entry in &self.chat {
                 ui.add_space(6.0);
@@ -964,7 +963,7 @@ impl App {
                         ui.colored_label(theme::ALERT, e);
                     }
                     Entry::Reply(r) => {
-                        ui.label(RichText::new("Gemini · AI, not simulated").size(11.0).color(theme::DIM));
+                        ui.label(RichText::new(format!("{} · AI, not simulated", r.from)).size(11.0).color(theme::DIM));
                         ui.label(&r.message);
                         for issue in &r.issues {
                             if issue_card(ui, issue, &mut self.editor.selected) {
@@ -987,7 +986,7 @@ impl App {
                                 let ids: Vec<&str> = c.parts.iter().map(|p| p.id.as_str()).collect();
                                 ui.label(RichText::new(ids.join(", ")).size(11.5).color(theme::DIM));
                                 if ui.add_enabled(!busy, egui::Button::new(RichText::new("Load onto board").color(theme::ACCENT))).on_hover_text("Replaces the board (Ctrl+Z undoes it). ngspice simulates it like any other circuit.").clicked() {
-                                    load_proposal = Some(c.clone());
+                                    load_proposal = Some((c.clone(), r.from.clone()));
                                 }
                             });
                         }
@@ -1022,11 +1021,11 @@ impl App {
         if let Some(q) = ask {
             self.ask(ui.ctx(), q);
         }
-        if let Some(c) = load_proposal {
-            match assistant::check_proposal(&c) {
+        if let Some((c, from)) = load_proposal {
+            match assistant::check_proposal(&c, &from) {
                 Ok(c) => {
                     self.pending = Some(Cmd::Load(c));
-                    self.say(ui.ctx(), "Loaded Gemini's circuit. Ctrl+Z to undo.");
+                    self.say(ui.ctx(), "Loaded the proposed circuit. Ctrl+Z to undo.");
                 }
                 Err(e) => self.chat.push(Entry::Error(format!("Couldn't load that circuit: {e}"))),
             }
