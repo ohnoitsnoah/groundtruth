@@ -1,8 +1,8 @@
 # Ground Truth
 
-A drag-and-drop breadboard playground for learning electronics. Build a circuit on a virtual breadboard, ngspice simulates it live, and a Gemini lab partner explains what's going on and suggests what to try next.
+A drag-and-drop breadboard playground for learning electronics. Build a circuit on a virtual breadboard, ngspice simulates it live, and an AI lab partner (Gemini, Claude or a local model) explains what's going on and suggests what to try next.
 
-The simulator supplies the numbers; Gemini supplies the teaching. Every voltage and current in the app comes from ngspice, and Gemini's replies are labeled as AI output.
+The simulator supplies the numbers; the AI supplies the teaching. Every voltage and current in the app comes from ngspice, the lab partner's replies are labeled as AI output, and any reading it states that ngspice didn't produce is marked "not from the simulator".
 
 ![A wrong-row LED circuit flagged as a fault, with the fix shown as a ghost](docs/screenshots/02-fault-wrong-row.png)
 
@@ -26,33 +26,42 @@ The simulator supplies the numbers; Gemini supplies the teaching. Every voltage 
 
 <img src="docs/screenshots/06-parts-tooltip.png" alt="Parts-bin tooltip for the potentiometer" width="420">
 
-**Ask the lab partner.** "review", "why isn't it working?", "explain" and "ideas" send the circuit, nets, simulation results and rule findings to Gemini. "build one for me" asks Gemini to propose a circuit that loads onto the board, where ngspice simulates it like any other.
+**Ask the lab partner.** "review", "why isn't it working?", "explain" and "ideas" send the circuit, nets, simulation results and rule findings to the lab partner. "build one for me" asks it to propose a circuit that loads onto the board, where ngspice simulates it like any other.
 
 ## How it works
 
 1. **Editor.** Parts snap onto breadboard holes. Holes a–e and f–j in the same row are connected, plus four power rails, just like a real breadboard.
 2. **Simulation.** Every edit rebuilds a SPICE netlist and runs `ngspice` on a background thread. Zero-volt sources act as ammeters on each leg. Circuits with capacitors run a live transient simulation, plotted on the SCOPE panel.
 3. **Rule checks.** A checker reads the simulated numbers and reports faults in plain language: an LED that draws no current, an LED plugged in backwards, too much current with no resistor, a shorted battery, a leg in the wrong row. Faults it can fix get an **apply fix** button.
-4. **Lab partner.** Gemini receives the circuit, the nets, the ngspice results, the rule findings and the netlist, and replies with structured JSON: a message, issues tied to part ids (hover one to highlight the parts), and ideas to try.
+4. **Lab partner.** The chosen model receives the circuit, the nets, the ngspice results, the rule findings and the netlist, and replies with structured JSON: a message, issues tied to part ids (hover one to highlight the parts), and ideas to try.
 
 ## Running it
 
 You need Rust and [ngspice](https://ngspice.sourceforge.io/) on your PATH (`brew install ngspice` on macOS, `sudo apt install ngspice` on Debian/Ubuntu).
 
 ```sh
-cp .env.example .env   # then add your GEMINI_API_KEY
 cargo run
 ```
 
+To use the lab partner, open **Tools > Lab partner settings** and pick a provider:
+
+- **Gemini:** paste a free API key from [Google AI Studio](https://aistudio.google.com/apikey).
+- **Claude:** paste an API key from the [Claude Console](https://platform.claude.com/keys/api-keys) (pay per use).
+- **Local model:** install [Ollama](https://ollama.com/download), run `ollama pull llama3.2` (or any model), and pick it. LM Studio and other OpenAI-compatible servers work too; change the server address.
+
+Keys are stored in the macOS Keychain or Windows Credential Manager, never in files.
+
 Open **examples** for ready-made circuits (LED, transistor switch, pot dimmer, night light, fading LED, blinker, voltage divider, two LEDs in parallel, and broken ones to debug: wrong row, reversed LED, no resistor, battery short), or pass one on the command line: `cargo run -- circuits/pot_dimmer.json --split`.
 
-The app works without a Gemini key; only the lab partner is disabled. `GEMINI_MODEL` and `NGSPICE_PATH` in `.env` are optional.
+The app works without any key; only the lab partner is disabled. For development, keys can also come from `.env` (see `.env.example`); `NGSPICE_PATH` there is optional.
 
 ## Tests
 
 ```sh
 cargo test                                         # needs ngspice for the simulation checks
 cargo test gemini_live -- --ignored --nocapture    # live Gemini call, needs GEMINI_API_KEY
+cargo test claude_live -- --ignored --nocapture    # live Claude call, needs ANTHROPIC_API_KEY
+LAB_EVAL_PROVIDER=local LAB_EVAL_MODEL=llama3.2 cargo test lab_partner_eval -- --ignored --nocapture   # asks about every example, writes a report
 ```
 
 Every example in `circuits/` has an `expect` block that the tests check against the simulation, so the examples double as regression tests.
@@ -61,7 +70,8 @@ Every example in `circuits/` has an `expect` block that the tests check against 
 
 - `src/circuit.rs`: holes, parts, circuits, SI value parsing
 - `src/sim/`: SPICE netlist builder, ngspice runner, rule checks
-- `src/assistant.rs`: Gemini lab partner
+- `src/assistant/`: lab partner (prompt, board snapshot, Gemini/Claude/local providers, number check)
+- `src/settings.rs`, `src/ui/lab_partner_setup.rs`: provider settings and keychain
 - `src/ui/`: breadboard editor, schematic, theme
 - `src/app.rs`: panels, undo/redo, save/open
 - `circuits/`: example circuits
