@@ -45,3 +45,27 @@ pub fn post_json(who: &str, url: &str, headers: &[(&str, &str)], body: &Value, e
         bail!("{who} returned {status} after {} attempt(s): {msg}", attempt + 1);
     }
 }
+
+/// GETs `url` once (no retries) and returns the parsed JSON of a 2xx reply. Used for
+/// quick checks such as "is this key valid?", where a fast answer beats a retry.
+pub fn get_json(who: &str, url: &str, headers: &[(&str, &str)], error_message: fn(&Value) -> Option<&str>) -> Result<Value> {
+    let mut req = ureq::get(url);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut resp = req
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .call()
+        .with_context(|| format!("calling {who}"))?;
+    let status = resp.status();
+    let raw = resp.body_mut().read_to_string().with_context(|| format!("reading {who} response"))?;
+    let reply: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = error_message(&reply).unwrap_or("unknown error");
+        bail!("{who} returned {status}: {msg}");
+    }
+    Ok(reply)
+}
