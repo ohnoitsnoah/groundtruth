@@ -19,35 +19,54 @@ use std::path::{Path, PathBuf};
 pub enum ProviderKind {
     #[default]
     Gemini,
+    Claude,
+    /// Any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, ...
+    Local,
 }
 
+/// Claude models offered in the picker. The first is the default.
+pub const CLAUDE_MODELS: [&str; 3] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 1] = [ProviderKind::Gemini];
+    pub const ALL: [ProviderKind; 3] = [ProviderKind::Gemini, ProviderKind::Claude, ProviderKind::Local];
 
     pub fn name(self) -> &'static str {
         match self {
             ProviderKind::Gemini => "Gemini",
+            ProviderKind::Claude => "Claude",
+            ProviderKind::Local => "Local model",
         }
     }
 
-    /// Models offered in the picker. The first is the default.
+    /// Models offered in the picker; the first is the default. Local models come from the server instead.
     pub fn models(self) -> &'static [&'static str] {
         match self {
             ProviderKind::Gemini => &crate::GEMINI_MODELS,
+            ProviderKind::Claude => &CLAUDE_MODELS,
+            ProviderKind::Local => &[],
         }
+    }
+
+    /// False when a key is optional (local servers).
+    pub fn needs_key(self) -> bool {
+        self != ProviderKind::Local
     }
 
     /// The `.env` variable that can hold this provider's key.
     pub fn env_var(self) -> &'static str {
         match self {
             ProviderKind::Gemini => "GEMINI_API_KEY",
+            ProviderKind::Claude => "ANTHROPIC_API_KEY",
+            ProviderKind::Local => "LOCAL_MODEL_API_KEY",
         }
     }
 
-    /// Where a user gets a key, and what it costs, for the settings window.
+    /// Where to get a key (or the model server), for the settings window.
     pub fn key_help(self) -> (&'static str, &'static str) {
         match self {
             ProviderKind::Gemini => ("https://aistudio.google.com/apikey", "Get a free key from Google AI Studio"),
+            ProviderKind::Claude => ("https://platform.claude.com/keys/api-keys", "Create a key in the Claude Console (pay per use)"),
+            ProviderKind::Local => ("https://ollama.com/download", "Get Ollama to run models on this computer (free)"),
         }
     }
 
@@ -55,18 +74,28 @@ impl ProviderKind {
     fn keychain_user(self) -> &'static str {
         match self {
             ProviderKind::Gemini => "gemini-api-key",
+            ProviderKind::Claude => "claude-api-key",
+            ProviderKind::Local => "local-model-api-key",
         }
     }
 }
 
 /// Saved between runs in `settings.json`. Unknown or missing fields fall back to defaults,
 /// so older and newer versions of the app can share the file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub provider: ProviderKind,
     /// The chosen model for each provider, so switching back keeps the choice.
     pub models: BTreeMap<ProviderKind, String>,
+    /// Base URL of the local model server, ending in `/v1`.
+    pub local_url: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { provider: ProviderKind::default(), models: BTreeMap::new(), local_url: crate::assistant::local::DEFAULT_URL.into() }
+    }
 }
 
 impl Settings {
@@ -88,13 +117,15 @@ impl Settings {
         std::fs::write(path, serde_json::to_string_pretty(self)?).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// The model for `kind`: the saved choice, else `env_default` (e.g. `GEMINI_MODEL`), else the first offered.
+    /// The model for `kind`: the saved choice, else `env_default` (e.g. `GEMINI_MODEL`), else the
+    /// first offered. Empty for a local server until a model is picked.
     pub fn model(&self, kind: ProviderKind, env_default: Option<&str>) -> String {
         self.models
             .get(&kind)
             .map(String::as_str)
             .or(env_default)
-            .unwrap_or(kind.models()[0])
+            .or(kind.models().first().copied())
+            .unwrap_or_default()
             .to_string()
     }
 }
@@ -170,8 +201,10 @@ mod tests {
         assert_eq!(Settings::load(&path), s);
         assert!(!std::fs::read_to_string(&path).unwrap().to_lowercase().contains("key"), "no keys in the settings file");
 
-        std::fs::write(&path, r#"{"provider": "gemini", "someday": true}"#).unwrap();
-        assert_eq!(Settings::load(&path).provider, ProviderKind::Gemini, "unknown fields are ignored");
+        std::fs::write(&path, r#"{"provider": "claude", "someday": true}"#).unwrap();
+        let old = Settings::load(&path);
+        assert_eq!(old.provider, ProviderKind::Claude, "unknown fields are ignored");
+        assert_eq!(old.local_url, crate::assistant::local::DEFAULT_URL, "missing fields get defaults");
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default(), "a broken file gives defaults");
         let _ = std::fs::remove_dir_all(dir);
@@ -185,6 +218,8 @@ mod tests {
         assert_eq!(s.model(g, Some("gemini-x")), "gemini-x");
         s.models.insert(g, "gemini-y".into());
         assert_eq!(s.model(g, Some("gemini-x")), "gemini-y");
+        assert_eq!(s.model(ProviderKind::Claude, None), CLAUDE_MODELS[0]);
+        assert_eq!(s.model(ProviderKind::Local, None), "", "local models come from the server");
     }
 
     /// Writes, reads and removes a key in the real credential store. Ignored by default because
