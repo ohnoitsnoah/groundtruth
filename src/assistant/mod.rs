@@ -10,6 +10,7 @@
 mod claude;
 mod context;
 mod gemini;
+pub mod grounding;
 mod http;
 pub mod local;
 pub mod prompt;
@@ -37,6 +38,9 @@ pub struct Reply {
     /// Who answered ("Claude", "Gemini", "Local model"), filled in by the app, for labels.
     #[serde(skip)]
     pub from: String,
+    /// Readings in the reply that the simulator didn't produce (`grounding::check_reply`).
+    #[serde(skip)]
+    pub ungrounded: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -57,11 +61,23 @@ pub struct Idea {
     pub description: String,
 }
 
-/// One past exchange, kept short: the user's text and the model's message only.
+/// One past exchange, kept short: the user's text, and the model's message plus the
+/// titles of the issues it raised (so "how do I fix the second one?" works).
 #[derive(Clone, Debug)]
 pub struct Turn {
     pub user: String,
     pub model: String,
+}
+
+impl Turn {
+    pub fn new(question: &str, reply: &Reply) -> Self {
+        let mut model = reply.message.clone();
+        if !reply.issues.is_empty() {
+            let titles: Vec<String> = reply.issues.iter().enumerate().map(|(n, i)| format!("{}. {} ({})", n + 1, i.title, i.parts.join(", "))).collect();
+            model.push_str(&format!("\n[Issues listed: {}]", titles.join("; ")));
+        }
+        Self { user: question.to_string(), model }
+    }
 }
 
 /// A model vendor that can answer the lab partner. Each one turns the shared prompt,
