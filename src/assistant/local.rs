@@ -104,7 +104,7 @@ mod tests {
         let body = l.body(&[Turn { user: "hi".into(), model: "hello".into() }], "CIRCUIT: x", "why?").unwrap();
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][2]["role"], "assistant");
-        assert_eq!(body["messages"][3]["content"], "CIRCUIT: x\n\n---\nwhy?");
+        assert_eq!(body["messages"][3]["content"], "<board>\nCIRCUIT: x\n</board>\n\nwhy?");
         assert_eq!(body["response_format"]["json_schema"]["schema"]["required"][0], "message");
     }
 
