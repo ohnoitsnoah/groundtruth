@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
 
-use crate::assistant::{self, Gemini, Issue, Reply, Turn};
+use crate::assistant::{self, Gemini, Issue, Provider, Reply, Turn};
 use crate::circuit::{self, Circuit, Kind, LED_COLORS, WIRE_COLORS, fmt_si, parse_si};
 use crate::sim::checks::milliamps;
 use crate::sim::{self, Severity, ngspice::Ngspice};
@@ -135,6 +135,12 @@ impl App {
             }
         }
         app
+    }
+
+    /// The provider the lab partner asks, or None when it isn't set up.
+    fn provider(&self) -> Option<Box<dyn Provider>> {
+        let api_key = self.config.gemini_api_key.clone()?;
+        Some(Box::new(Gemini { api_key, model: self.config.gemini_model.clone() }))
     }
 
     fn ai_online(&self) -> bool {
@@ -314,7 +320,7 @@ impl App {
         if question.is_empty() || self.ai_rx.is_some() {
             return;
         }
-        let Some(api_key) = self.config.gemini_api_key.clone() else {
+        let Some(provider) = self.provider() else {
             self.chat.push(Entry::Error("Add GEMINI_API_KEY to .env to enable the lab partner.".into()));
             return;
         };
@@ -328,12 +334,11 @@ impl App {
         let context = assistant::context(&self.live(), &self.out);
         self.chat.push(Entry::User(question.clone()));
 
-        let gemini = Gemini { api_key, model: self.config.gemini_model.clone() };
         let (tx, rx) = channel();
         self.ai_rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(gemini.ask(&history, &context, &question).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(provider.ask(&history, &context, &question).map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
     }
