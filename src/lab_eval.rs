@@ -9,7 +9,7 @@
 //! The model comes from GEMINI_MODEL in .env; the report is named after it.
 //! Stops early after two quota errors in a row, so it never burns the demo's quota.
 
-use crate::assistant::{Gemini, Reply, context};
+use crate::assistant::{Gemini, Provider, Reply, context};
 use crate::circuit::{Circuit, examples};
 use crate::sim::{self, Output, ngspice::Ngspice};
 use std::fmt::Write;
