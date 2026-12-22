@@ -13,3 +13,5 @@ ureq = { version = "3", features = ["json"] }
 rfd = "0.17.2"
 keyring = "4"
 directories = "6"
+anthropic = { version = "0.4.0", default-features = false, features = ["rustls"] }
+tokio = { version = "1.55.0", features = ["rt"] }

@@ -73,3 +73,36 @@ pub const REPLY_SCHEMA: &str = r#"{
 pub fn user_turn(context: &str, question: &str) -> String {
     format!("{context}\n\n---\n{question}")
 }
+
+/// `REPLY_SCHEMA` with `"additionalProperties": false` on every object, the strict form
+/// that Claude and OpenAI-style structured outputs require.
+pub fn strict_schema() -> serde_json::Value {
+    fn close(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(map) => {
+                if map.get("type").and_then(|t| t.as_str()) == Some("object") {
+                    map.insert("additionalProperties".into(), false.into());
+                }
+                map.values_mut().for_each(close);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(close),
+            _ => {}
+        }
+    }
+    let mut schema = serde_json::from_str(REPLY_SCHEMA).expect("REPLY_SCHEMA is valid JSON");
+    close(&mut schema);
+    schema
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn strict_schema_closes_every_object() {
+        let s = super::strict_schema();
+        assert_eq!(s["additionalProperties"], false);
+        assert_eq!(s["properties"]["issues"]["items"]["additionalProperties"], false);
+        assert_eq!(s["properties"]["circuit"]["properties"]["parts"]["items"]["properties"]["legs"]["items"]["additionalProperties"], false);
+        // Leaf schemas are unchanged.
+        assert_eq!(s["properties"]["message"], serde_json::json!({ "type": "string" }));
+    }
+}

@@ -2,17 +2,22 @@
 //!
 //! - `prompt`: the system prompt and reply schema every provider uses
 //! - `context`: the board and its simulation, written out as text for the model
-//! - `gemini`: the Gemini provider
+//! - `gemini`, `claude`, `local`: the providers (Gemini and Claude with an API key,
+//!   local models through any OpenAI-compatible server such as Ollama or LM Studio)
 //!
 //! The app talks to a `Provider`, so adding a model vendor means adding one module.
 
+mod claude;
 mod context;
 mod gemini;
 mod http;
+pub mod local;
 pub mod prompt;
 
+pub use claude::Claude;
 pub use context::context;
 pub use gemini::Gemini;
+pub use local::Local;
 
 use crate::circuit::Circuit;
 use anyhow::Result;
@@ -25,10 +30,13 @@ pub struct Reply {
     pub issues: Vec<Issue>,
     #[serde(default)]
     pub ideas: Vec<Idea>,
-    /// A circuit Gemini proposes, in the same JSON shape as `circuits/*.json`.
+    /// A circuit the model proposes, in the same JSON shape as `circuits/*.json`.
     /// Checked with `check_proposal` before it can be loaded onto the board.
     #[serde(default)]
     pub circuit: Option<Circuit>,
+    /// Who answered ("Claude", "Gemini", "Local model"), filled in by the app, for labels.
+    #[serde(skip)]
+    pub from: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -71,10 +79,10 @@ pub(crate) fn parse_reply(provider: &str, text: &str) -> Result<Reply> {
     serde_json::from_str(text).with_context(|| format!("{provider} reply did not match the schema: {text}"))
 }
 
-/// Checks a circuit Gemini proposed before it goes on the board: right leg count per
+/// Checks a circuit the model (`from`) proposed before it goes on the board: right leg count per
 /// part, unique ids, every hole on a 30/45/60-row board and used once. Missing values
 /// get the part's default. The result is only a layout; ngspice still supplies every number.
-pub fn check_proposal(proposed: &Circuit) -> std::result::Result<Circuit, String> {
+pub fn check_proposal(proposed: &Circuit, from: &str) -> std::result::Result<Circuit, String> {
     if proposed.parts.is_empty() {
         return Err("The proposed circuit has no parts.".into());
     }
@@ -82,13 +90,13 @@ pub fn check_proposal(proposed: &Circuit) -> std::result::Result<Circuit, String
     let rows = [30u8, 45, 60].into_iter().find(|r| max_row <= *r).ok_or(format!("A leg is in row {max_row}; the biggest board has 60 rows."))?;
     let mut c = Circuit {
         name: proposed.name.trim().to_string(),
-        description: format!("Proposed by Gemini. {}", proposed.description.trim()).trim().to_string(),
+        description: format!("Proposed by {from}. {}", proposed.description.trim()).trim().to_string(),
         rows,
         parts: Vec::new(),
         expect: None,
     };
     if c.name.is_empty() {
-        c.name = "Gemini's circuit".into();
+        c.name = format!("{from}'s circuit");
     }
     for p in &proposed.parts {
         let want = p.kind.leg_names().len();
@@ -136,9 +144,9 @@ mod tests {
           ] }
         }"#;
         let reply: Reply = serde_json::from_str(text).unwrap();
-        let c = check_proposal(reply.circuit.as_ref().unwrap()).unwrap();
+        let c = check_proposal(reply.circuit.as_ref().unwrap(), "Claude").unwrap();
         assert_eq!(c.part("R1").unwrap().value, Some(220.0), "missing value falls back to the default");
-        assert!(c.description.starts_with("Proposed by Gemini."));
+        assert!(c.description.starts_with("Proposed by Claude."));
 
         let ng = crate::sim::ngspice::Ngspice { binary: crate::Config::from_env().ngspice };
         if ng.probe().is_none() {
@@ -154,11 +162,11 @@ mod tests {
         let parse = |parts: &str| serde_json::from_str::<Circuit>(&format!(r#"{{"name": "x", "parts": {parts}}}"#)).unwrap();
         let shared = parse(r#"[{"id": "R1", "kind": "resistor", "legs": [{"row": 5, "col": "c"}, {"row": 9, "col": "c"}]},
                               {"id": "R2", "kind": "resistor", "legs": [{"row": 9, "col": "c"}, {"row": 12, "col": "c"}]}]"#);
-        assert!(check_proposal(&shared).is_err());
+        assert!(check_proposal(&shared, "Gemini").is_err());
         let three_legged_led = parse(r#"[{"id": "LED1", "kind": "led", "legs": [{"row": 1, "col": "a"}, {"row": 2, "col": "a"}, {"row": 3, "col": "a"}]}]"#);
-        assert!(check_proposal(&three_legged_led).is_err());
+        assert!(check_proposal(&three_legged_led, "Gemini").is_err());
         let off_board = parse(r#"[{"id": "R1", "kind": "resistor", "legs": [{"row": 70, "col": "c"}, {"row": 72, "col": "c"}]}]"#);
-        assert!(check_proposal(&off_board).is_err());
-        assert!(check_proposal(&parse("[]")).is_err());
+        assert!(check_proposal(&off_board, "Gemini").is_err());
+        assert!(check_proposal(&parse("[]"), "Gemini").is_err());
     }
 }
