@@ -4,12 +4,13 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
 
-use crate::assistant::{self, Gemini, Issue, Provider, Reply, Turn};
+use crate::assistant::{self, Issue, Reply, Turn};
 use crate::circuit::{self, Circuit, Kind, LED_COLORS, WIRE_COLORS, fmt_si, parse_si};
 use crate::sim::checks::milliamps;
 use crate::sim::{self, Severity, ngspice::Ngspice};
+use crate::ui::lab_partner_setup::LabPartnerSetup;
 use crate::ui::{board, schematic, theme};
-use crate::{Config, GEMINI_MODELS};
+use crate::Config;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -84,6 +85,7 @@ pub struct App {
     tran_wall: f64,
     scope: VecDeque<Sample>,
 
+    lab: LabPartnerSetup,
     chat: Vec<Entry>,
     input: String,
     ai_rx: Option<Receiver<Result<Reply, String>>>,
@@ -95,6 +97,7 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let config = Config::from_env();
         let ngspice_version = Ngspice { binary: config.ngspice.clone() }.probe();
+        let lab = LabPartnerSetup::new(&config);
         let mut app = Self {
             config,
             ngspice_version,
@@ -121,30 +124,26 @@ impl App {
             tran_speed: 1.0,
             tran_wall: 0.0,
             scope: VecDeque::new(),
+            lab,
             chat: Vec::new(),
             input: String::new(),
             ai_rx: None,
             flagged: Vec::new(),
         };
-        // Dev shortcut: `cargo run -- [circuit.json] [--split | --schematic]`
+        // Dev shortcut: `cargo run -- [circuit.json] [--split | --schematic] [--lab-settings]`
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
                 "--split" => app.view = View::Split,
                 "--schematic" => app.view = View::Schematic,
+                "--lab-settings" => app.lab.open = true,
                 _ => app.open_path(PathBuf::from(arg)),
             }
         }
         app
     }
 
-    /// The provider the lab partner asks, or None when it isn't set up.
-    fn provider(&self) -> Option<Box<dyn Provider>> {
-        let api_key = self.config.gemini_api_key.clone()?;
-        Some(Box::new(Gemini { api_key, model: self.config.gemini_model.clone() }))
-    }
-
     fn ai_online(&self) -> bool {
-        self.config.gemini_api_key.is_some()
+        self.lab.ready()
     }
 
     /// The circuit as simulated: the saved one plus any button held with Space.
@@ -320,8 +319,9 @@ impl App {
         if question.is_empty() || self.ai_rx.is_some() {
             return;
         }
-        let Some(provider) = self.provider() else {
-            self.chat.push(Entry::Error("Add GEMINI_API_KEY to .env to enable the lab partner.".into()));
+        let Some(provider) = self.lab.provider() else {
+            self.chat.push(Entry::Error(format!("Add a {} API key in Lab partner settings to start.", self.lab.kind().name())));
+            self.lab.open = true;
             return;
         };
         let mut history = Vec::new();
@@ -473,6 +473,12 @@ impl App {
                 ui.checkbox(&mut self.show_readouts, "Readouts");
                 ui.checkbox(&mut self.show_fix, "Fix ghosts");
             });
+            ui.menu_button("Tools", |ui| {
+                if item(ui, "Lab partner settings…", "", true) {
+                    self.lab.open = true;
+                    ui.close();
+                }
+            });
             ui.menu_button("Examples", |ui| {
                 for ex in circuit::examples() {
                     let r = ui.button(&ex.name).on_hover_text(&ex.description);
@@ -522,9 +528,9 @@ impl App {
                 }
                 ui.separator();
                 if self.ai_online() {
-                    status(ui, "Lab partner:", &self.config.gemini_model, theme::TEXT);
+                    status(ui, "Lab partner:", &format!("{} · {}", self.lab.kind().name(), self.lab.model()), theme::TEXT);
                 } else {
-                    status(ui, "Lab partner:", "no GEMINI_API_KEY", theme::ALERT);
+                    status(ui, "Lab partner:", "not set up", theme::ALERT);
                 }
             });
         });
@@ -899,19 +905,24 @@ impl App {
         let mut hovered_parts = Vec::new();
         ui.horizontal(|ui| {
             theme::section(ui, "Lab partner");
-            ui.label(RichText::new("Gemini").size(11.5).color(theme::DIM));
+            ui.label(RichText::new(self.lab.kind().name()).size(11.5).color(theme::DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut models: Vec<String> = GEMINI_MODELS.iter().map(|m| m.to_string()).collect();
-                if !models.contains(&self.config.gemini_model) {
-                    models.insert(0, self.config.gemini_model.clone());
+                if ui.button("Settings…").on_hover_text("Provider, model and API key").clicked() {
+                    self.lab.open = true;
+                }
+                let mut model = self.lab.model();
+                let mut models: Vec<String> = self.lab.kind().models().iter().map(|m| m.to_string()).collect();
+                if !models.contains(&model) {
+                    models.insert(0, model.clone());
                 }
                 ui.add_enabled_ui(self.ai_rx.is_none(), |ui| {
-                    egui::ComboBox::from_id_salt("gemini_model").selected_text(RichText::new(&self.config.gemini_model).size(12.0)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("ai_model").selected_text(RichText::new(&model).size(12.0)).show_ui(ui, |ui| {
                         for m in models {
-                            ui.selectable_value(&mut self.config.gemini_model, m.clone(), m);
+                            ui.selectable_value(&mut model, m.clone(), m);
                         }
                     });
                 });
+                self.lab.set_model(model);
             });
         });
 
@@ -987,7 +998,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().color(theme::HI));
-                    ui.label(RichText::new(format!("{} is thinking…", self.config.gemini_model)).color(theme::DIM));
+                    ui.label(RichText::new(format!("{} is thinking…", self.lab.model())).color(theme::DIM));
                 });
             }
         });
@@ -1052,6 +1063,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| self.left_panel(ui));
         });
         let mut hovered_issue = Vec::new();
+        self.lab.window(&ctx);
         egui::Panel::right("partner").frame(side).default_size(380.0).min_size(320.0).show(ui, |ui| {
             hovered_issue = self.lab_partner(ui);
         });

@@ -46,6 +46,12 @@ impl Provider for Gemini {
         let response = http::post_json("Gemini", &url, &[("x-goog-api-key", &self.api_key)], &body, |r| r["error"]["message"].as_str())?;
         Self::parse(&response)
     }
+
+    fn check(&self) -> Result<()> {
+        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}", self.model);
+        http::get_json("Gemini", &url, &[("x-goog-api-key", &self.api_key)], |r| r["error"]["message"].as_str())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
