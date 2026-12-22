@@ -71,3 +71,8 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      # Saves, reads and removes a test key in Keychain / Credential Manager.
+      - name: Keychain round trip (macOS, Windows)
+        if: runner.os != 'Linux'
+        run: cargo test --locked keychain_round_trip -- --ignored

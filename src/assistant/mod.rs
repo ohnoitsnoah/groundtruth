@@ -61,6 +61,8 @@ pub struct Turn {
 pub trait Provider: Send {
     /// Asks one question. Blocks; the app calls it on a worker thread.
     fn ask(&self, history: &[Turn], context: &str, question: &str) -> Result<Reply>;
+    /// Checks that the key works and the model exists, without asking a question.
+    fn check(&self) -> Result<()>;
 }
 
 /// Parses the model's JSON text into a `Reply`, with the raw text in the error.
