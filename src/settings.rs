@@ -38,6 +38,14 @@ impl ProviderKind {
         }
     }
 
+    /// A shorter name for tight spots, like the lab partner panel header.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            ProviderKind::Local => "Local",
+            k => k.name(),
+        }
+    }
+
     /// Models offered in the picker; the first is the default. Local models come from the server instead.
     pub fn models(self) -> &'static [&'static str] {
         match self {
