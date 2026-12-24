@@ -910,7 +910,7 @@ impl App {
         let mut hovered_parts = Vec::new();
         ui.horizontal(|ui| {
             theme::section(ui, "Lab partner");
-            ui.label(RichText::new(self.lab.kind().name()).size(11.5).color(theme::DIM));
+            ui.label(RichText::new(self.lab.kind().short_name()).size(11.5).color(theme::DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Settings…").on_hover_text("Provider, model and API key").clicked() {
                     self.lab.open = true;
