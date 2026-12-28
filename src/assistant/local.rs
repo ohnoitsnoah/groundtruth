@@ -60,6 +60,12 @@ impl Local {
             },
             "temperature": 0.4,
             "stream": false,
+            // Thinking first (Qwen's default) can add minutes on a laptop CPU, and the reply
+            // schema already asks for the answer directly. Ollama reads "none" as thinking off.
+            "reasoning_effort": "none",
+            // Ollama extension: keep the model in memory between questions (the default is
+            // 5 minutes), so a later question doesn't wait for it to load again.
+            "keep_alive": "30m",
         }))
     }
 
@@ -88,7 +94,15 @@ impl Provider for Local {
         let body = self.body(history, context, question)?;
         let auth = self.auth();
         let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("Authorization", a.as_str())).collect();
-        let response = http::post_json("The local model", &self.endpoint("chat/completions"), &headers, &body, http::LOCAL_TIMEOUT, error_message)
+        let url = self.endpoint("chat/completions");
+        let mut response = http::post_json("The local model", &url, &headers, &body, http::LOCAL_TIMEOUT, error_message);
+        if response.as_ref().is_err_and(|e| format!("{e:#}").contains("reasoning_effort")) {
+            // A server that doesn't know the field and refuses it: ask again without it.
+            let mut body = body.clone();
+            body.as_object_mut().map(|b| b.remove("reasoning_effort"));
+            response = http::post_json("The local model", &url, &headers, &body, http::LOCAL_TIMEOUT, error_message);
+        }
+        let response = response
             .map_err(|e| match e.downcast_ref::<http::TimedOut>() {
                 Some(t) => anyhow!("{t}. The first question also loads the model into memory, so try again, or pick a smaller model (for example qwen3:4b or qwen3:1.7b)."),
                 None => e,
@@ -122,6 +136,7 @@ mod tests {
         assert_eq!(body["messages"][2]["role"], "assistant");
         assert_eq!(body["messages"][3]["content"], "<board>\nCIRCUIT: x\n</board>\n\nwhy?");
         assert_eq!(body["response_format"]["json_schema"]["schema"]["required"][0], "message");
+        assert_eq!(body["reasoning_effort"], "none");
     }
 
     #[test]
@@ -199,5 +214,45 @@ mod tests {
         let l = Local { url: "http://127.0.0.1:9/v1".into(), ..local() };
         let e = format!("{:#}", l.models().unwrap_err());
         assert!(e.contains("Is Ollama or LM Studio running"), "{e}");
+    }
+
+    /// A strict server that refuses `reasoning_effort` still gets an answer, asked again without it.
+    #[test]
+    fn retries_without_reasoning_effort_when_refused() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut saw = Vec::new();
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 65536];
+                // Read headers and the whole body (Content-Length) of one request.
+                loop {
+                    let n = conn.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req);
+                    if let Some(h) = text.find("\r\n\r\n") {
+                        let len = text[..h].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                        if req.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let refused = String::from_utf8_lossy(&req).contains("reasoning_effort");
+                saw.push(refused);
+                let (status, body) = if refused {
+                    ("400 Bad Request", r#"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}"#.to_string())
+                } else {
+                    ("200 OK", json!({ "choices": [{ "message": { "content": r#"{"message": "Hi.", "issues": [], "ideas": []}"# } }] }).to_string())
+                };
+                write!(conn, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            saw
+        });
+        let l = Local { url, api_key: None, model: "m".into() };
+        assert_eq!(l.ask(&[], "CIRCUIT: x", "hi?").unwrap().message, "Hi.");
+        assert_eq!(server.join().unwrap(), vec![true, false]);
     }
 }
