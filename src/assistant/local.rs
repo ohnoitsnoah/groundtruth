@@ -20,6 +20,20 @@ fn error_message(r: &Value) -> Option<&str> {
     r["error"]["message"].as_str().or(r["error"].as_str())
 }
 
+/// The JSON part of a local model's reply. Thinking models (Qwen, DeepSeek-R1) may put their
+/// reasoning in `<think>…</think>` before the answer on servers that don't split it out, and
+/// some small models wrap the JSON in a code fence despite the schema.
+fn clean_reply(text: &str) -> String {
+    let mut text = text.trim();
+    if let Some(end) = text.rfind("</think>") {
+        text = &text[end + "</think>".len()..];
+    } else if text.starts_with("<think>") {
+        // Cut off mid-thought: there is no answer to read.
+        return String::new();
+    }
+    text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim().to_string()
+}
+
 impl Local {
     fn endpoint(&self, path: &str) -> String {
         format!("{}/{path}", self.url.trim().trim_end_matches('/'))
@@ -53,9 +67,7 @@ impl Local {
         let text = response["choices"][0]["message"]["content"]
             .as_str()
             .ok_or_else(|| anyhow!("the local model's response had no text: {response}"))?;
-        // Some small models wrap JSON in a code fence despite the schema.
-        let text = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```");
-        parse_reply("The local model", text)
+        parse_reply("The local model", &clean_reply(text))
     }
 
     /// Model ids the server has downloaded and can run.
@@ -76,7 +88,11 @@ impl Provider for Local {
         let body = self.body(history, context, question)?;
         let auth = self.auth();
         let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("Authorization", a.as_str())).collect();
-        let response = http::post_json("The local model", &self.endpoint("chat/completions"), &headers, &body, error_message)?;
+        let response = http::post_json("The local model", &self.endpoint("chat/completions"), &headers, &body, http::LOCAL_TIMEOUT, error_message)
+            .map_err(|e| match e.downcast_ref::<http::TimedOut>() {
+                Some(t) => anyhow!("{t}. The first question also loads the model into memory, so try again, or pick a smaller model (for example qwen3:4b or qwen3:1.7b)."),
+                None => e,
+            })?;
         Self::parse(&response)
     }
 
@@ -115,6 +131,16 @@ mod tests {
         assert_eq!(Local::parse(&wrap(plain)).unwrap().message, "Looks good.");
         assert_eq!(Local::parse(&wrap(&format!("```json\n{plain}\n```"))).unwrap().message, "Looks good.");
         assert!(Local::parse(&json!({ "choices": [] })).is_err());
+    }
+
+    #[test]
+    fn strips_thinking_before_the_answer() {
+        let wrap = |t: &str| json!({ "choices": [{ "message": { "role": "assistant", "content": t } }] });
+        let plain = r#"{"message": "Looks good.", "issues": [], "ideas": []}"#;
+        let thought = format!("<think>\nThe LED is in row 11, R1 ends in row 10... {{not json}}\n</think>\n\n{plain}");
+        assert_eq!(Local::parse(&wrap(&thought)).unwrap().message, "Looks good.");
+        assert_eq!(Local::parse(&wrap(&format!("<think></think>```json\n{plain}\n```"))).unwrap().message, "Looks good.");
+        assert!(Local::parse(&wrap("<think>still thinking when it ran out of room")).is_err());
     }
 
     /// A tiny OpenAI-compatible server on a random port that answers `/models` and
