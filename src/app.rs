@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, Stroke, vec2};
 
 use crate::assistant::{self, Issue, Reply, Turn};
-use crate::library;
 use crate::circuit::{self, Circuit, Kind, LED_COLORS, WIRE_COLORS, fmt_si, parse_si};
+use crate::library;
 use crate::sim::checks::milliamps;
 use crate::sim::{self, Severity, ngspice::Ngspice};
 use crate::ui::lab_partner_setup::LabPartnerSetup;
