@@ -9,9 +9,11 @@ const RETRY_DELAYS_SECS: [u64; 3] = [1, 2, 4];
 /// Without a timeout a dead connection leaves the lab partner spinning forever.
 /// Cloud providers answer well inside this.
 pub const CLOUD_TIMEOUT: Duration = Duration::from_secs(45);
-/// Local models on a laptop CPU can take minutes, more so on the first question
-/// (the model loads into memory) and with models that think before answering, like Qwen.
-pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(180);
+/// Local models on a laptop CPU can take minutes: the first question also loads the model
+/// into memory, and reading the system prompt and board alone can take a minute or more.
+pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Quick checks such as "is this key valid?" or "which models are there?".
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The provider took longer than the timeout. A type of its own so callers can add advice.
 #[derive(Debug)]
@@ -28,6 +30,15 @@ impl std::fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
+/// Turns ureq's own timeout error ("timeout: global") into a `TimedOut` that names the
+/// provider, and adds `doing` as context to any other error.
+fn named<T>(r: std::result::Result<T, ureq::Error>, who: &str, timeout: Duration, doing: &str) -> Result<T> {
+    match r {
+        Err(ureq::Error::Timeout(_)) => Err(TimedOut { who: who.to_string(), secs: timeout.as_secs() }.into()),
+        r => r.with_context(|| format!("{doing} {who}")),
+    }
+}
+
 /// POSTs `body` to `url` and returns the parsed JSON of a 2xx reply. `who` names the
 /// provider in errors; `error_message` pulls the provider's error text out of a failed reply.
 /// `timeout` covers the whole call, including the time the model takes to answer.
@@ -39,13 +50,10 @@ pub fn post_json(who: &str, url: &str, headers: &[(&str, &str)], body: &Value, t
             req = req.header(*k, *v);
         }
         let sent = req.config().http_status_as_error(false).timeout_global(Some(timeout)).build().send_json(body);
-        let mut resp = match sent {
-            Err(ureq::Error::Timeout(_)) => return Err(TimedOut { who: who.to_string(), secs: timeout.as_secs() }.into()),
-            r => r.with_context(|| format!("calling {who}"))?,
-        };
+        let mut resp = named(sent, who, timeout, "calling")?;
         let status = resp.status();
         // Read as text first: 5xx errors are often HTML, and must still reach the retry below.
-        let raw = resp.body_mut().read_to_string().with_context(|| format!("reading {who} response"))?;
+        let raw = named(resp.body_mut().read_to_string(), who, timeout, "reading the response from")?;
         let reply: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         if status.is_success() {
             if reply.is_null() {
@@ -71,15 +79,10 @@ pub fn get_json(who: &str, url: &str, headers: &[(&str, &str)], error_message: f
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req
-        .config()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .call()
-        .with_context(|| format!("calling {who}"))?;
+    let sent = req.config().http_status_as_error(false).timeout_global(Some(CHECK_TIMEOUT)).build().call();
+    let mut resp = named(sent, who, CHECK_TIMEOUT, "calling")?;
     let status = resp.status();
-    let raw = resp.body_mut().read_to_string().with_context(|| format!("reading {who} response"))?;
+    let raw = named(resp.body_mut().read_to_string(), who, CHECK_TIMEOUT, "reading the response from")?;
     let reply: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     if !status.is_success() {
         let msg = error_message(&reply).unwrap_or("unknown error");
@@ -106,5 +109,20 @@ mod tests {
         let t = err.downcast_ref::<TimedOut>().expect("a TimedOut error");
         assert_eq!(t.secs, 1);
         assert_eq!(err.to_string(), "The local model didn't answer within 1 seconds");
+    }
+
+    /// The model list check times out the same way, without ureq's raw "timeout: global".
+    #[test]
+    fn slow_get_times_out_with_a_readable_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
+        let _hold = std::thread::spawn(move || {
+            let conn = listener.accept();
+            std::thread::sleep(Duration::from_secs(20));
+            drop(conn);
+        });
+        let err = get_json("The local model server", &url, &[], |_| None).unwrap_err();
+        assert!(err.downcast_ref::<TimedOut>().is_some(), "{err:#}");
+        assert!(!format!("{err:#}").contains("timeout: global"));
     }
 }
